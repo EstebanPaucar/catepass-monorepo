@@ -5,6 +5,8 @@ from src.modules.attendance_events.schemas import (
     BitacoraCreateRequest,
     EventoCreateRequest,
     QRScanRequest,
+    AsistenciaManualRequest,
+    EventoUpdateRequest  # <-- Agregar esto
 )
 from src.modules.attendance_events.service import AttendanceEventsService
 
@@ -70,3 +72,34 @@ async def justify_absence(
     return await AttendanceEventsService.justify_absence_with_photo(
         asistencia_id, evidencia, current_user
     )
+
+@router.get("/eventos/{evento_id}/students", summary="Obtener lista de estudiantes con estado para asistencia manual")
+def get_manual_attendance_list(
+    evento_id: str,
+    _staff: AuthenticatedStaff = Depends(get_active_staff),
+):
+    return AttendanceEventsService.get_manual_attendance_list(evento_id)
+
+
+@router.post("/eventos/{evento_id}/manual", summary="Marcar Presente, Falta o Atraso manualmente")
+def mark_manual_attendance(
+    evento_id: str,
+    payload: AsistenciaManualRequest,
+    current_user: AuthenticatedStaff = Depends(get_active_staff),
+):
+    return AttendanceEventsService.mark_manual_attendance(evento_id, payload, current_user.id)
+
+@router.put("/eventos/{evento_id}", summary="Actualizar nombre o fecha del evento")
+def update_evento(
+    evento_id: str,
+    payload: EventoUpdateRequest,
+    _admin: AuthenticatedStaff = Depends(require_admin),
+):
+    return AttendanceEventsService.update_evento(evento_id, payload)
+
+@router.delete("/eventos/{evento_id}", summary="Eliminar evento y sus registros")
+def delete_evento(
+    evento_id: str,
+    _admin: AuthenticatedStaff = Depends(require_admin),
+):
+    return AttendanceEventsService.delete_evento(evento_id)

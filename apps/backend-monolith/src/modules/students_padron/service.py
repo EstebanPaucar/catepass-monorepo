@@ -1,5 +1,7 @@
 from io import BytesIO
+import logging
 from typing import Optional
+import unicodedata
 import openpyxl
 import qrcode
 from fastapi import HTTPException, UploadFile, status
@@ -16,28 +18,104 @@ from src.modules.students_padron.schemas import (
     NivelCreateRequest,
 )
 
+logger = logging.getLogger("catepass.padron")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+
+# Diccionario para que los niveles del Excel coincidan con la base de datos
+NIVEL_ALIASES = {
+    "iniciacion": "inicial",
+    "inicial": "inicial",
+    "1 comunion": "primero de comunion",
+    "1ra comunion": "primero de comunion",
+    "primera comunion": "primero de comunion",
+    "1ro de comunion": "primero de comunion",
+    "primero de comunion": "primero de comunion",
+    "2 comunion": "segundo de comunion",
+    "2da comunion": "segundo de comunion",
+    "segunda comunion": "segundo de comunion",
+    "2do de comunion": "segundo de comunion",
+    "segundo de comunion": "segundo de comunion",
+    "ano biblico": "ano biblico",
+    "1 confirmacion": "primero de confirmacion",
+    "1ra confirmacion": "primero de confirmacion",
+    "primera confirmacion": "primero de confirmacion",
+    "1ro de confirmacion": "primero de confirmacion",
+    "primero de confirmacion": "primero de confirmacion",
+    "2 confirmacion": "segundo de confirmacion",
+    "2da confirmacion": "segundo de confirmacion",
+    "segunda confirmacion": "segundo de confirmacion",
+    "2do de confirmacion": "segundo de confirmacion",
+    "segundo de confirmacion": "segundo de confirmacion",
+}
 
 def _normalize_pase(val: Optional[str]) -> str:
     if not val:
         return "no_requiere"
     clean = str(val).strip().lower()
-    if "entregado" in clean:
+    if "no requiere" in clean:
+        return "no_requiere"
+    if "entregado" in clean or clean in ("si", "sí"):
         return "entregado"
-    if "faltante" in clean or "pendiente" in clean:
+    if "faltante" in clean or "pendiente" in clean or clean == "no":
         return "faltante"
     return "no_requiere"
-
 
 def _normalize_bautizo(val: Optional[str]) -> str:
     if not val:
         return "faltante"
     clean = str(val).strip().lower()
-    if "entregado" in clean or "si" in clean or "sí" in clean:
+    if "entregado" in clean or clean in ("si", "sí"):
         return "entregado"
     return "faltante"
 
-
 class StudentsPadronService:
+    @staticmethod
+    def create_estudiante(payload):
+        db = get_supabase_admin()
+        
+        # Convertimos a diccionario excluyendo nulos
+        data = payload.model_dump(exclude_unset=True)
+        if "fecha_nacimiento" in data and data["fecha_nacimiento"]:
+            data["fecha_nacimiento"] = data["fecha_nacimiento"].isoformat()
+            
+        res = db.table("estudiantes").insert(data).execute()
+        return res.data[0] if res.data else {}
+
+    @staticmethod
+    def get_estudiante(estudiante_id: str):
+        db = get_supabase_admin()
+        res = db.table("estudiantes").select("*, niveles(nombre_nivel, paralelo)").eq("id_estudiante", estudiante_id).maybe_single().execute()
+        
+        if not res or not res.data:
+            raise HTTPException(status_code=404, detail="Estudiante no encontrado")
+        return res.data
+
+    @staticmethod
+    def update_estudiante(estudiante_id: str, payload):
+        db = get_supabase_admin()
+        data = payload.model_dump(exclude_unset=True)
+        
+        if "fecha_nacimiento" in data and data["fecha_nacimiento"]:
+            data["fecha_nacimiento"] = data["fecha_nacimiento"].isoformat()
+            
+        if not data:
+            return {}
+            
+        res = db.table("estudiantes").update(data).eq("id_estudiante", estudiante_id).execute()
+        return res.data[0] if res.data else {}
+
+    @staticmethod
+    def delete_estudiante(estudiante_id: str):
+        db = get_supabase_admin()
+        # Soft-delete: Solo desactivamos para no romper el historial de asistencia ni de eventos
+        res = db.table("estudiantes").update({"estado_activo": False}).eq("id_estudiante", estudiante_id).execute()
+        return {"mensaje": "Estudiante dado de baja correctamente"}
+
+
+
     @staticmethod
     def list_niveles(solo_activos: bool = True) -> list:
         admin_db = get_supabase_admin()
@@ -86,192 +164,328 @@ class StudentsPadronService:
         return res.data[0]
 
     @staticmethod
-    async def import_excel_padron(file: UploadFile) -> dict:
-        """
-        Procesa el Excel general con las columnas:
-        Id, Nombres, Apellidos, Nivel de Catequesis, Edad, Nombre del Representante,
-        Número del Representante, Pase de Nivel, Fe de Bautizo, Observaciones (y Paralelo opcional).
-        """
-        content = await file.read()
-        try:
-            wb = openpyxl.load_workbook(BytesIO(content), data_only=True)
-            sheet = wb.active
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"El archivo subido no es un Excel (.xlsx) válido: {exc}",
-            ) from exc
-
-        admin_db = get_supabase_admin()
-        niveles_db = admin_db.table("niveles").select("*").eq("estado_activo", True).execute().data or []
-        mapa_niveles = {
-            (n["nombre_nivel"].strip().lower(), n["paralelo"].strip().lower()): n["id_nivel"]
-            for n in niveles_db
-        }
-
-        rows = list(sheet.iter_rows(values_only=True))
-        if len(rows) < 2:
-            raise HTTPException(status_code=400, detail="El archivo Excel está vacío.")
-
-        headers = [str(col).strip().lower() if col else "" for col in rows[0]]
-
-        def get_col(row_vals, possible_names, default=None):
-            for name in possible_names:
-                if name in headers:
-                    idx = headers.index(name)
-                    if idx < len(row_vals) and row_vals[idx] is not None:
-                        return row_vals[idx]
-            return default
-
-        registros_a_insertar = []
-        errores = []
-
-        for idx_fila, row in enumerate(rows[1:], start=2):
-            nombres = get_col(row, ["nombres", "nombre"])
-            apellidos = get_col(row, ["apellidos", "apellido"])
-            nivel_txt = get_col(row, ["nivel de catequesis", "nivel"])
-            if not nombres or not apellidos or not nivel_txt:
-                continue
-
-            paralelo_txt = str(get_col(row, ["paralelo"], "Único")).strip().lower()
-            clave_nivel = (str(nivel_txt).strip().lower(), paralelo_txt)
-            nivel_id = mapa_niveles.get(clave_nivel) or mapa_niveles.get(
-                (str(nivel_txt).strip().lower(), "único")
-            )
-
-            if not nivel_id:
-                errores.append(f"Fila {idx_fila}: Nivel '{nivel_txt}' (Paralelo '{paralelo_txt}') no existe.")
-                continue
-
-            edad_val = get_col(row, ["edad"])
-            try:
-                edad_int = int(edad_val) if edad_val is not None else None
-            except ValueError:
-                edad_int = None
-
-            registros_a_insertar.append(
-                {
-                    "codigo_referencia": str(get_col(row, ["id", "codigo"], "")).strip() or None,
-                    "nombres": str(nombres).strip(),
-                    "apellidos": str(apellidos).strip(),
-                    "nivel_id": nivel_id,
-                    "edad_registrada": edad_int,
-                    "nombre_representante": str(
-                        get_col(row, ["nombre del representante", "representante"], "Sin especificar")
-                    ).strip(),
-                    "numero_representante": str(
-                        get_col(row, ["número del representante", "numero del representante", "telefono"], "S/N")
-                    ).strip(),
-                    "pase_nivel": _normalize_pase(get_col(row, ["pase de nivel", "pase"])),
-                    "fe_bautizo": _normalize_bautizo(get_col(row, ["fe de bautizo", "bautizo"])),
-                    "observaciones": str(get_col(row, ["observaciones", "observacion"], "")).strip() or None,
-                    "estado_activo": True,
-                }
-            )
-
-        insertados = 0
-        if registros_a_insertar:
-            res = admin_db.table("estudiantes").insert(registros_a_insertar).execute()
-            insertados = len(res.data) if res.data else 0
-
-        return {
-            "mensaje": f"Proceso completado. {insertados} estudiantes cargados.",
-            "total_insertados": insertados,
-            "errores": errores,
-        }
+    def _normalizar_texto(texto) -> str:
+        if texto is None:
+            return ""
+        texto = " ".join(str(texto).strip().lower().split())
+        texto = "".join(
+            c for c in unicodedata.normalize("NFD", texto)
+            if unicodedata.category(c) != "Mn"
+        )
+        return texto
 
     @staticmethod
-    def generate_level_qr_cards_pdf(nivel_id: str, current_user: AuthenticatedStaff) -> BytesIO:
-        """
-        Genera el lote PDF listo para impresión con las tarjetas QR de un nivel.
-        El QR principal contiene EXCLUSIVAMENTE el UUID del estudiante (Sección 8).
-        """
-        if current_user.rol_enum == "catequista" and current_user.nivel_id != nivel_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Un catequista solo puede generar credenciales QR de su propio nivel asignado.",
+    def _resolver_nivel_id(nivel_raw: str, mapa_niveles: dict) -> Optional[str]:
+        norm = StudentsPadronService._normalizar_texto(nivel_raw)
+        if not norm:
+            return None
+
+        paralelo = "unico"
+        base = norm
+        if norm.endswith(" a"):
+            paralelo = "a"
+            base = norm[:-2].strip()
+        elif norm.endswith(" b"):
+            paralelo = "b"
+            base = norm[:-2].strip()
+
+        canonico = NIVEL_ALIASES.get(base, base)
+        return (
+            mapa_niveles.get((canonico, paralelo))
+            or mapa_niveles.get((canonico, "unico"))
+        )
+
+    @staticmethod
+    async def import_excel_padron(file: UploadFile):
+        logger.info("Iniciando importación de archivo: %s", file.filename)
+        contents = await file.read()
+
+        try:
+            admin_db = get_supabase_admin()
+
+            # 1. Cargar niveles de Supabase
+            niveles_db = (
+                admin_db.table("niveles")
+                .select("id_nivel, nombre_nivel, paralelo")
+                .eq("estado_activo", True)
+                .execute()
+                .data
+                or []
             )
+            mapa_niveles = {}
+            for n in niveles_db:
+                nom_norm = StudentsPadronService._normalizar_texto(n.get("nombre_nivel", ""))
+                par_norm = StudentsPadronService._normalizar_texto(n.get("paralelo") or "unico")
+                mapa_niveles[(nom_norm, par_norm)] = n["id_nivel"]
 
+            # 2. Cargar estudiantes existentes para evitar duplicados exactos
+            estudiantes_db = (
+                admin_db.table("estudiantes")
+                .select("nombres, apellidos")
+                .execute()
+                .data
+                or []
+            )
+            estudiantes_existentes = {
+                f"{StudentsPadronService._normalizar_texto(e.get('nombres', ''))}|{StudentsPadronService._normalizar_texto(e.get('apellidos', ''))}"
+                for e in estudiantes_db
+            }
+
+            # 3. Leer libro Excel con openpyxl
+            wb = openpyxl.load_workbook(BytesIO(contents), data_only=True)
+            ws = wb.active
+            rows = list(ws.iter_rows(values_only=True))
+
+            header_row_index = -1
+            for idx, row in enumerate(rows[:10]):
+                if not row:
+                    continue
+                row_str = " ".join(
+                    StudentsPadronService._normalizar_texto(val)
+                    for val in row
+                    if val is not None
+                )
+                if "nombres" in row_str and "apellidos" in row_str:
+                    header_row_index = idx
+                    break
+
+            if header_row_index == -1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No se encontraron las columnas 'Nombres' y 'Apellidos' en las primeras 10 filas.",
+                )
+
+            raw_headers = rows[header_row_index]
+            headers = [
+                StudentsPadronService._normalizar_texto(h) if h is not None else ""
+                for h in raw_headers
+            ]
+
+            column_mapping = {
+                "nombres": ["nombres", "nombre", "nombres completos"],
+                "apellidos": ["apellidos", "apellido"],
+                "nivel": ["nivel de catequesis", "nive de catequesis", "nivel", "curso"],
+                "representante": ["representante", "nombre representante", "padre o madre"],
+                "telefono": ["numero", "telefono", "celular", "num telefono"],
+                "edad": ["edad", "anos"],
+                "pase_nivel": ["pase de nivel", "pasa de nivel", "pasa nivel", "pase"],
+                "bautizo": ["fe bautizo", "bautizo", "fe de bautismo", "bautizado"],
+            }
+
+            matched_indices = {}
+            for target_key, possible_names in column_mapping.items():
+                for col_idx, col_name in enumerate(headers):
+                    if col_name in possible_names:
+                        matched_indices[target_key] = col_idx
+                        break
+
+            if "nombres" not in matched_indices or "apellidos" not in matched_indices:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Las columnas requeridas (Nombres, Apellidos) no coinciden.",
+                )
+
+            estudiantes_a_insertar = []
+            filas_con_error = []
+            filas_duplicadas = []
+            estudiantes_en_este_excel = set()
+
+            for excel_row_num, row in enumerate(
+                rows[header_row_index + 1 :], start=header_row_index + 2
+            ):
+                if not row:
+                    continue
+
+                def get_cell(key: str):
+                    idx = matched_indices.get(key)
+                    if idx is None or idx >= len(row):
+                        return None
+                    return row[idx]
+
+                nombres_val = get_cell("nombres")
+                apellidos_val = get_cell("apellidos")
+                nombres = " ".join(str(nombres_val).strip().split()) if nombres_val is not None else ""
+                apellidos = " ".join(str(apellidos_val).strip().split()) if apellidos_val is not None else ""
+
+                if not nombres or not apellidos or nombres.lower() == "nan":
+                    continue
+
+                llave_unica = f"{StudentsPadronService._normalizar_texto(nombres)}|{StudentsPadronService._normalizar_texto(apellidos)}"
+                if llave_unica in estudiantes_existentes or llave_unica in estudiantes_en_este_excel:
+                    filas_duplicadas.append(f"{nombres} {apellidos}")
+                    continue
+
+                estudiantes_en_este_excel.add(llave_unica)
+
+                nivel_val = get_cell("nivel")
+                nivel_raw = str(nivel_val).strip() if nivel_val is not None else ""
+                nivel_id = StudentsPadronService._resolver_nivel_id(nivel_raw, mapa_niveles)
+
+                if not nivel_id:
+                    filas_con_error.append(f"{nombres} {apellidos} (Nivel: '{nivel_raw}')")
+                    continue
+
+                rep_val = get_cell("representante")
+                representante = str(rep_val).strip() if rep_val is not None and str(rep_val).strip() else None
+
+                tel_val = get_cell("telefono")
+                if tel_val is None:
+                    telefono = None
+                elif isinstance(tel_val, float) and tel_val.is_integer():
+                    telefono = str(int(tel_val))
+                else:
+                    telefono = str(tel_val).strip() or None
+
+                edad_val = get_cell("edad")
+                try:
+                    edad = (
+                        int(float(str(edad_val).strip()))
+                        if edad_val is not None and str(edad_val).strip() != ""
+                        else None
+                    )
+                except ValueError:
+                    edad = None
+
+                pase_raw = str(get_cell("pase_nivel") or "").strip()
+                bautizo_raw = str(get_cell("bautizo") or "").strip()
+
+                estudiantes_a_insertar.append({
+                    "nombres": nombres,
+                    "apellidos": apellidos,
+                    "nivel_id": nivel_id,
+                    "nombre_representante": representante,
+                    "numero_representante": telefono, # <--- CORREGIDO SEGÚN SUPABASE
+                    "edad_registrada": edad,
+                    "pase_nivel": _normalize_pase(pase_raw),
+                    "fe_bautizo": _normalize_bautizo(bautizo_raw),
+                    "estado_activo": True,
+                })
+
+            if not estudiantes_a_insertar:
+                error_msg = "No se insertó ningún estudiante. "
+                if filas_con_error:
+                    error_msg += f"Niveles no reconocidos: {', '.join(filas_con_error[:3])}."
+                elif filas_duplicadas:
+                    error_msg += f"Todos ya estaban registrados ({len(filas_duplicadas)} duplicados)."
+                else:
+                    error_msg += "El archivo no contiene filas válidas."
+                logger.warning("Importación sin inserciones: %s", error_msg)
+                raise HTTPException(status_code=400, detail=error_msg)
+
+            logger.info("Insertando %d estudiantes en Supabase...", len(estudiantes_a_insertar))
+            admin_db.table("estudiantes").insert(estudiantes_a_insertar).execute()
+
+            mensaje = f"Se insertaron {len(estudiantes_a_insertar)} estudiantes."
+            if filas_duplicadas:
+                mensaje += f" Omitidos por duplicidad: {len(filas_duplicadas)}."
+            if filas_con_error:
+                mensaje += f" Omitidos por nivel inválido: {len(filas_con_error)}."
+
+            return {
+                "message": mensaje,
+                "total_inserted": len(estudiantes_a_insertar),
+                "errors": filas_con_error,
+                "duplicates": filas_duplicadas,
+            }
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.exception("Error inesperado importando Excel")
+            raise HTTPException(status_code=500, detail=f"Error procesando el archivo: {str(e)}")
+
+    @staticmethod
+    def generate_level_qr_cards_pdf(nivel_id: str, current_user) -> BytesIO:
         admin_db = get_supabase_admin()
-        nivel_res = admin_db.table("niveles").select("*").eq("id_nivel", nivel_id).maybe_single().execute()
-        if not nivel_res or not nivel_res.data:
-            raise HTTPException(status_code=404, detail="Nivel no encontrado.")
-        nivel = nivel_res.data
-
-        estudiantes = (
+        
+        # 1. Obtener estudiantes del nivel
+        response = (
             admin_db.table("estudiantes")
-            .select("*")
+            .select("id_estudiante, nombres, apellidos, niveles(nombre_nivel, paralelo)")
             .eq("nivel_id", nivel_id)
             .eq("estado_activo", True)
             .order("apellidos")
             .execute()
-            .data
-            or []
         )
+        estudiantes = response.data or []
+        
         if not estudiantes:
             raise HTTPException(status_code=404, detail="No hay estudiantes activos en este nivel.")
 
+        # 2. Configurar el lienzo PDF (A4)
         buffer = BytesIO()
-        pdf = canvas.Canvas(buffer, pagesize=A4)
+        c = canvas.Canvas(buffer, pagesize=A4)
         width, height = A4
+        
+        # Medidas de los carnets (85mm x 55mm - Tamaño estándar tarjeta de crédito)
+        margin_x = 15 * mm
+        margin_y = 15 * mm
+        card_w = 85 * mm
+        card_h = 55 * mm
+        spacing_x = 10 * mm
+        spacing_y = 5 * mm
 
-        # Diseño en cuadrícula: 2 columnas x 4 filas (8 credenciales por página A4)
-        card_w = 90 * mm
-        card_h = 62 * mm
-        margin_x = 12 * mm
-        margin_y = 18 * mm
-        gap_x = 6 * mm
-        gap_y = 5 * mm
+        # 3. Dibujar la cuadrícula
+        for i, est in enumerate(estudiantes):
+            # Salto de página cada 10 carnets
+            if i > 0 and i % 10 == 0:
+                c.showPage()
+                
+            row = (i % 10) // 2
+            col = (i % 10) % 2
+            
+            x = margin_x + col * (card_w + spacing_x)
+            y = height - margin_y - (row + 1) * (card_h + spacing_y)
 
-        for idx, est in enumerate(estudiantes):
-            pos_in_page = idx % 8
-            if idx > 0 and pos_in_page == 0:
-                pdf.showPage()
+            # --- DIBUJO DE LA CREDENCIAL ---
+            # Borde
+            c.setStrokeColor(colors.HexColor("#0A3875"))
+            c.setLineWidth(1)
+            c.rect(x, y, card_w, card_h)
 
-            col = pos_in_page % 2
-            row = pos_in_page // 2
+            # Cabecera Navy
+            c.setFillColor(colors.HexColor("#0A3875"))
+            c.rect(x, y + card_h - 12*mm, card_w, 12*mm, fill=1)
+            
+            # Texto Cabecera
+            c.setFillColor(colors.white)
+            c.setFont("Helvetica-Bold", 10)
+            c.drawString(x + 5*mm, y + card_h - 8*mm, "CatePass - San Juan Bautista")
 
-            x = margin_x + col * (card_w + gap_x)
-            y = height - margin_y - (row + 1) * card_h - row * gap_y
+            # Generar QR en memoria
+            qr = qrcode.QRCode(box_size=10, border=1)
+            qr.add_data(est["id_estudiante"])
+            qr.make(fit=True)
+            img = qr.make_image(fill_color="#0A3875", back_color="white")
+            
+            img_buffer = BytesIO()
+            img.save(img_buffer, format="PNG")
+            img_buffer.seek(0)
+            
+            # Dibujar QR (a la derecha)
+            c.drawImage(ImageReader(img_buffer), x + card_w - 28*mm, y + 5*mm, width=23*mm, height=23*mm)
 
-            # Marco de la tarjeta
-            pdf.setStrokeColor(colors.HexColor("#1E3A8A"))
-            pdf.setLineWidth(1.2)
-            pdf.roundRect(x, y, card_w, card_h, 4 * mm, stroke=1, fill=0)
+            # Datos del Estudiante
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica-Bold", 10)
+            nombres = est.get("nombres", "")[:28]
+            apellidos = est.get("apellidos", "")[:28]
+            
+            c.drawString(x + 5*mm, y + card_h - 22*mm, apellidos)
+            c.drawString(x + 5*mm, y + card_h - 27*mm, nombres)
 
-            # Encabezado azul institucional
-            pdf.setFillColor(colors.HexColor("#1E3A8A"))
-            pdf.roundRect(x, y + card_h - 12 * mm, card_w, 12 * mm, 4 * mm, stroke=0, fill=1)
-            pdf.setFillColor(colors.white)
-            pdf.setFont("Helvetica-Bold", 8.5)
-            titulo_nivel = f"{nivel['nombre_nivel']} ({nivel['paralelo']})"
-            pdf.drawString(x + 4 * mm, y + card_h - 7.5 * mm, f"CATEPASS | {titulo_nivel[:32]}")
+            # Datos del Nivel
+            c.setFont("Helvetica", 9)
+            c.setFillColor(colors.HexColor("#06265A"))
+            nivel_data = est.get("niveles", {})
+            nivel_str = f"{nivel_data.get('nombre_nivel', '')} - {nivel_data.get('paralelo', '')}"
+            c.drawString(x + 5*mm, y + card_h - 35*mm, nivel_str[:35])
 
-            # QR Principal Opaco (SOLO UUID v4 para protección de menores - Sección 8)
-            qr_img = qrcode.make(est["id_estudiante"])
-            qr_buf = BytesIO()
-            qr_img.save(qr_buf, format="PNG")
-            qr_buf.seek(0)
-            pdf.drawImage(ImageReader(qr_buf), x + 3 * mm, y + 10 * mm, width=36 * mm, height=36 * mm)
+            # ID en texto pequeño abajo
+            c.setFont("Helvetica", 6)
+            c.setFillColor(colors.gray)
+            c.drawString(x + 5*mm, y + 5*mm, f"ID: {est['id_estudiante']}")
 
-            # Datos impresos del estudiante y colilla de Telegram
-            pdf.setFillColor(colors.HexColor("#1F2937"))
-            pdf.setFont("Helvetica-Bold", 9)
-            pdf.drawString(x + 41 * mm, y + 38 * mm, est["apellidos"][:22])
-            pdf.setFont("Helvetica", 8.5)
-            pdf.drawString(x + 41 * mm, y + 33 * mm, est["nombres"][:24])
-
-            pdf.setFont("Helvetica", 7)
-            pdf.setFillColor(colors.HexColor("#4B5563"))
-            pdf.drawString(x + 41 * mm, y + 25 * mm, f"Rep: {est['nombre_representante'][:22]}")
-            pdf.drawString(x + 41 * mm, y + 20 * mm, "Escaneo exclusivo de asistencia")
-
-            # Enlace Deep Link para Bot de Telegram (Sección 7)
-            bot_link = f"t.me/{settings.TELEGRAM_BOT_USERNAME}?start={est['id_estudiante'][:8]}"
-            pdf.setFillColor(colors.HexColor("#0F766E"))
-            pdf.setFont("Helvetica-Bold", 6.2)
-            pdf.drawString(x + 4 * mm, y + 4 * mm, f"Bot Telegram Padres: /start {est['id_estudiante']}")
-
-        pdf.save()
+        c.save()
         buffer.seek(0)
         return buffer

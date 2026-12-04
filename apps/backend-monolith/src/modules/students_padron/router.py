@@ -4,6 +4,7 @@ from fastapi.responses import StreamingResponse
 from src.core.security import AuthenticatedStaff, get_active_staff, require_admin
 from src.modules.students_padron.schemas import (
     EstudianteCreateRequest,
+    EstudianteUpdate,
     NivelCreateRequest,
 )
 from src.modules.students_padron.service import StudentsPadronService
@@ -64,3 +65,19 @@ def download_qr_pdf(
             "Content-Disposition": f'attachment; filename="credenciales_qr_nivel_{nivel_id[:8]}.pdf"'
         },
     )
+
+@router.post("/", summary="Crear estudiante individual de forma manual")
+def create_estudiante(payload: EstudianteCreate, _admin: AuthenticatedStaff = Depends(require_admin)):
+    return StudentsPadronService.create_estudiante(payload)
+
+@router.get("/{estudiante_id}", summary="Obtener perfil completo de un estudiante")
+def get_estudiante(estudiante_id: str, _staff: AuthenticatedStaff = Depends(get_active_staff)):
+    return StudentsPadronService.get_estudiante(estudiante_id)
+
+@router.put("/{estudiante_id}", summary="Actualizar datos o nivel de un estudiante")
+def update_estudiante(estudiante_id: str, payload: EstudianteUpdate, _admin: AuthenticatedStaff = Depends(require_admin)):
+    return StudentsPadronService.update_estudiante(estudiante_id, payload)
+
+@router.delete("/{estudiante_id}", summary="Dar de baja (desactivar) a un estudiante")
+def delete_estudiante(estudiante_id: str, _admin: AuthenticatedStaff = Depends(require_admin)):
+    return StudentsPadronService.delete_estudiante(estudiante_id)

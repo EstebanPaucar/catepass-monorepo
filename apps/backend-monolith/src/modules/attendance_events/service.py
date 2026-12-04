@@ -17,6 +17,8 @@ class AttendanceEventsService:
     @staticmethod
     def list_eventos(estado_evento: Optional[str] = None) -> list:
         admin_db = get_supabase_admin()
+        # NOTA CLAVE: "niveles(nombre_nivel, paralelo)" debe tener un alias o forzar left join si no lo hace.
+        # En Supabase Python, por defecto hace LEFT JOIN, pero asegurémonos de que la tabla correcta es consultada.
         query = (
             admin_db.table("eventos")
             .select("*, niveles(nombre_nivel, paralelo)")
@@ -24,26 +26,61 @@ class AttendanceEventsService:
         )
         if estado_evento:
             query = query.eq("estado_evento", estado_evento)
+            
         return query.execute().data or []
 
     @staticmethod
-    def create_evento(payload: EventoCreateRequest, admin_user: AuthenticatedStaff) -> dict:
+    def create_evento(payload: EventoCreateRequest, admin_user: AuthenticatedStaff):
         admin_db = get_supabase_admin()
-        res = (
-            admin_db.table("eventos")
-            .insert(
-                {
-                    "nombre_evento": payload.nombre_evento.strip(),
-                    "fecha_programada": payload.fecha_programada.isoformat(),
-                    "tipo": payload.tipo,
-                    "estado_evento": "abierto",
-                    "nivel_id": payload.nivel_id,
-                    "creado_por": admin_user.id,
-                }
-            )
-            .execute()
-        )
-        return res.data[0]
+        
+        if payload.crear_separados:
+            niveles = admin_db.table("niveles").select("id_nivel").eq("estado_activo", True).execute().data or []
+            if not niveles:
+                raise HTTPException(status_code=400, detail="No hay niveles activos para crear eventos separados.")
+                
+            insert_data = [{
+                "nombre_evento": payload.nombre_evento.strip(),
+                "fecha_programada": payload.fecha_programada.isoformat(),
+                "tipo": payload.tipo,
+                "estado_evento": "abierto",
+                "nivel_id": n["id_nivel"],
+                "creado_por": admin_user.id,
+            } for n in niveles]
+            
+            res = admin_db.table("eventos").insert(insert_data).execute()
+            return res.data
+        else:
+            res = admin_db.table("eventos").insert({
+                "nombre_evento": payload.nombre_evento.strip(),
+                "fecha_programada": payload.fecha_programada.isoformat(),
+                "tipo": payload.tipo,
+                "estado_evento": "abierto",
+                "nivel_id": payload.nivel_id,
+                "creado_por": admin_user.id,
+            }).execute()
+            return res.data[0]
+
+    @staticmethod
+    def update_evento(evento_id: str, payload: EventoUpdateRequest):
+        admin_db = get_supabase_admin()
+        update_data = {}
+        if payload.nombre_evento:
+            update_data["nombre_evento"] = payload.nombre_evento.strip()
+        if payload.fecha_programada:
+            update_data["fecha_programada"] = payload.fecha_programada.isoformat()
+            
+        if not update_data:
+            return {}
+            
+        res = admin_db.table("eventos").update(update_data).eq("id_evento", evento_id).execute()
+        return res.data[0] if res.data else {}
+
+    @staticmethod
+    def delete_evento(evento_id: str):
+        admin_db = get_supabase_admin()
+        # Por la llave foránea ON DELETE CASCADE, esto limpiará automáticamente las asistencias y bitácoras asociadas.
+        admin_db.table("eventos").delete().eq("id_evento", evento_id).execute()
+        return {"mensaje": "Evento eliminado"}
 
     @staticmethod
     def register_bitacora(
@@ -267,3 +304,47 @@ class AttendanceEventsService:
             query = query.eq("estado", estado)
 
         return query.execute().data or []
+
+    @staticmethod
+    def get_manual_attendance_list(evento_id: str) -> list:
+        db = get_supabase_admin()
+        
+        # 1. Obtener nivel del evento
+        evento = db.table("eventos").select("nivel_id").eq("id_evento", evento_id).maybe_single().execute()
+        if not evento or not evento.data:
+            raise HTTPException(status_code=404, detail="Evento no encontrado")
+        n_id = evento.data.get("nivel_id")
+
+        # 2. Traer los estudiantes de ese nivel
+        q_est = db.table("estudiantes").select("id_estudiante, nombres, apellidos").eq("estado_activo", True).order("apellidos")
+        if n_id:
+            q_est = q_est.eq("nivel_id", n_id)
+        estudiantes = q_est.execute().data or []
+
+        # 3. Traer la asistencia ya tomada
+        asistencias = db.table("asistencia").select("estudiante_id, estado").eq("evento_id", evento_id).execute().data or []
+        mapa_asis = {a["estudiante_id"]: a["estado"] for a in asistencias}
+
+        # 4. Inyectar estado
+        for e in estudiantes:
+            e["estado_asistencia"] = mapa_asis.get(e["id_estudiante"])
+            
+        return estudiantes
+
+    @staticmethod
+    def mark_manual_attendance(evento_id: str, payload, catequista_id: str) -> dict:
+        db = get_supabase_admin()
+        
+        data = {
+            "estudiante_id": payload.estudiante_id,
+            "evento_id": evento_id,
+            "estado": payload.estado,
+            "catequista_registro_id": catequista_id
+        }
+        
+        existente = db.table("asistencia").select("id_asistencia").eq("estudiante_id", payload.estudiante_id).eq("evento_id", evento_id).maybe_single().execute()
+        if existente and existente.data:
+            data["id_asistencia"] = existente.data["id_asistencia"]
+            
+        res = db.table("asistencia").upsert(data, on_conflict="estudiante_id,evento_id").execute()
+        return res.data[0] if res.data else {}
