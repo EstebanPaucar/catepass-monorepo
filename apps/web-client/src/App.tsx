@@ -6,6 +6,8 @@ import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import PadronParalelos from './pages/PadronParalelos';
 import AsistenciaQR from './pages/AsistenciaQR';
+import Gestores from './pages/Gestores';
+import NivelesCRUD from './pages/NivelesCRUD';
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   const token = useAuthStore((state) => state.token);
@@ -60,6 +62,29 @@ export default function App() {
              </ProtectedRoute>
           }
         />
+        <Route
+          path="/gestores"
+          element={
+            <ProtectedRoute>
+              <AdminLayout>
+                <Gestores />
+              </AdminLayout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/niveles"
+          element={
+            <ProtectedRoute>
+               <AdminLayout>
+                 <NivelesCRUD />
+               </AdminLayout>
+             </ProtectedRoute>
+          }
+        />
+
+
+
 
         {/* Ruta de captura: Si no encuentra la URL, redirige al inicio o al login */}
         <Route path="*" element={<Navigate to={token ? '/' : '/login'} replace />} />

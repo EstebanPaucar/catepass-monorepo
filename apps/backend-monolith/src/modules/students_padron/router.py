@@ -1,11 +1,13 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, UploadFile, Body
 from fastapi.responses import StreamingResponse
 from src.core.security import AuthenticatedStaff, get_active_staff, require_admin
 from src.modules.students_padron.schemas import (
     EstudianteCreateRequest,
     EstudianteUpdate,
     NivelCreateRequest,
+    NivelUpdate,
+    EstudianteCreate,
 )
 from src.modules.students_padron.service import StudentsPadronService
 
@@ -81,3 +83,16 @@ def update_estudiante(estudiante_id: str, payload: EstudianteUpdate, _admin: Aut
 @router.delete("/{estudiante_id}", summary="Dar de baja (desactivar) a un estudiante")
 def delete_estudiante(estudiante_id: str, _admin: AuthenticatedStaff = Depends(require_admin)):
     return StudentsPadronService.delete_estudiante(estudiante_id)
+
+@router.put("/niveles/{nivel_id}", summary="Actualizar datos de un nivel")
+def update_nivel(
+    nivel_id: str, 
+    payload: NivelUpdate = Body(...), # <-- El cambio clave está aquí
+    _admin: AuthenticatedStaff = Depends(require_admin)
+):
+    return StudentsPadronService.update_nivel(nivel_id, payload)
+
+@router.delete("/niveles/{nivel_id}", summary="Desactivar nivel (Baja Lógica)")
+def delete_nivel(nivel_id: str, _admin: AuthenticatedStaff = Depends(require_admin)):
+    return StudentsPadronService.delete_nivel(nivel_id)
+

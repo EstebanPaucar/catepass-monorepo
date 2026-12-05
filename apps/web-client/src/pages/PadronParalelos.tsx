@@ -1,9 +1,8 @@
-import { Save } from "lucide-react";
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { UploadCloud, Search, Filter, FileText, Loader2, RefreshCw, X, UserPlus, Eye, Edit2, Trash2, QrCode } from 'lucide-react';
+import { UploadCloud, Search, Filter, FileText, Loader2, RefreshCw, X, UserPlus, Eye, Edit2, Trash2, QrCode, Save } from 'lucide-react';
 import QRCode from 'react-qr-code';
 import { useAuthStore } from '../store/authStore';
-import axios from 'axios';
+import api from '../services/axiosConfig';
 import logo from '../assets/logo.png';
 
 export default function PadronParalelos() {
@@ -39,8 +38,8 @@ export default function PadronParalelos() {
     setIsLoading(true);
     try {
       const [resPadron, resNiveles] = await Promise.all([
-        axios.get('http://localhost:8000/api/v1/students/', { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get('http://localhost:8000/api/v1/students/niveles', { headers: { Authorization: `Bearer ${token}` } })
+        api.get('/students/'),
+        api.get('/students/niveles')
       ]);
       setPadron(Array.isArray(resPadron.data) ? resPadron.data : (resPadron.data.items || []));
       setNivelesDb(Array.isArray(resNiveles.data) ? resNiveles.data : (resNiveles.data.items || []));
@@ -71,7 +70,7 @@ export default function PadronParalelos() {
     data.append('file', file);
     setIsUploading(true);
     try {
-      await axios.post('http://localhost:8000/api/v1/students/upload-excel', data, { headers: { Authorization: `Bearer ${token}` } });
+      await api.post('/students/upload-excel', data);
       alert('Padrón importado correctamente');
       fetchData();
     } catch (error: any) {
@@ -86,8 +85,8 @@ export default function PadronParalelos() {
     if (!selectedNivelId) return;
     setIsDownloading(true);
     try {
-      const res = await axios.get(`http://localhost:8000/api/v1/students/niveles/${selectedNivelId}/qr-pdf`, {
-        headers: { Authorization: `Bearer ${token}` }, responseType: 'blob'
+      const res = await api.get(`/students/niveles/${selectedNivelId}/qr-pdf`, {
+        responseType: 'blob'
       });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const link = document.createElement('a');
@@ -155,9 +154,9 @@ export default function PadronParalelos() {
       }
 
       if (formMode === 'create') {
-        await axios.post('http://localhost:8000/api/v1/students/', payload, { headers: { Authorization: `Bearer ${token}` } });
+        await api.post('/students/', payload);
       } else {
-        await axios.put(`http://localhost:8000/api/v1/students/${editingId}`, payload, { headers: { Authorization: `Bearer ${token}` } });
+        await api.put(`/students/${editingId}`, payload);
       }
       setFormMode(null);
       fetchData();
@@ -171,7 +170,7 @@ export default function PadronParalelos() {
   const handleDelete = async (id: string) => {
     if (window.confirm("¿Está seguro de dar de baja a este estudiante? Se ocultará del padrón pero mantendrá su historial de asistencia.")) {
       try {
-        await axios.delete(`http://localhost:8000/api/v1/students/${id}`, { headers: { Authorization: `Bearer ${token}` } });
+        await api.delete(`/students/${id}`);
         fetchData();
       } catch (error) {
         alert("Error al dar de baja.");

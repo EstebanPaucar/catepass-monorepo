@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { CalendarPlus, CheckCircle, Clock, XCircle, Loader2, Save, FileText, ArrowLeft, Search, Filter, Calendar, Edit2, Trash2, X } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
-import axios from 'axios';
+import api from '../services/axiosConfig';
 
 export default function AsistenciaQR() {
   const token = useAuthStore((state) => state.token);
@@ -33,8 +33,8 @@ export default function AsistenciaQR() {
     setIsLoading(true);
     try {
       const [resNiveles, resEventos] = await Promise.all([
-        axios.get('http://localhost:8000/api/v1/students/niveles', { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get('http://localhost:8000/api/v1/attendance/eventos?estado_evento=abierto', { headers: { Authorization: `Bearer ${token}` } })
+        api.get('/students/niveles'),
+        api.get('/attendance/eventos?estado_evento=abierto')
       ]);
       setNiveles(Array.isArray(resNiveles.data) ? resNiveles.data : (resNiveles.data.items || []));
       setEventosAbiertos(resEventos.data);
@@ -61,7 +61,7 @@ export default function AsistenciaQR() {
         nivel_id: (nuevoEventoNivel === 'global' || nuevoEventoNivel === 'separados') ? null : nuevoEventoNivel,
         crear_separados: nuevoEventoNivel === 'separados'
       };
-      await axios.post('http://localhost:8000/api/v1/attendance/eventos', payload, { headers: { Authorization: `Bearer ${token}` } });
+      await api.post('/attendance/eventos', payload);
       setNuevoEventoNombre('');
       fetchDatosIniciales();
     } catch (error: any) {
@@ -80,10 +80,10 @@ export default function AsistenciaQR() {
 
   const handleUpdateEvento = async (id: string) => {
     try {
-      await axios.put(`http://localhost:8000/api/v1/attendance/eventos/${id}`, 
-        { nombre_evento: editNombre, fecha_programada: editFecha }, 
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      await api.put(`/attendance/eventos/${id}`, { 
+        nombre_evento: editNombre, 
+        fecha_programada: editFecha 
+      });
       setEditingEventoId(null);
       fetchDatosIniciales();
     } catch (error) {
@@ -94,7 +94,7 @@ export default function AsistenciaQR() {
   const handleDeleteEvento = async (id: string) => {
     if (!window.confirm("¿Estás seguro de eliminar este evento? Se borrarán todos los registros de asistencia asociados a él.")) return;
     try {
-      await axios.delete(`http://localhost:8000/api/v1/attendance/eventos/${id}`, { headers: { Authorization: `Bearer ${token}` } });
+      await api.delete(`/attendance/eventos/${id}`);
       fetchDatosIniciales();
     } catch (error) {
       alert("Error al eliminar el evento.");
@@ -108,7 +108,7 @@ export default function AsistenciaQR() {
     setFiltroNivelId('');
     setIsLoading(true);
     try {
-      const res = await axios.get(`http://localhost:8000/api/v1/attendance/eventos/${evento.id_evento}/students`, { headers: { Authorization: `Bearer ${token}` } });
+      const res = await api.get(`/attendance/eventos/${evento.id_evento}/students`);
       const estudiantesConDefault = res.data.map((est: any) => ({ ...est, estado_asistencia: est.estado_asistencia || 'presente' }));
       setEstudiantesRaw(estudiantesConDefault);
       setBitacora('');
@@ -131,10 +131,10 @@ export default function AsistenciaQR() {
   const marcarAsistencia = async (estudianteId: string, estado: 'presente' | 'falta' | 'atraso') => {
     setEstudiantesRaw(prev => prev.map(est => est.id_estudiante === estudianteId ? { ...est, estado_asistencia: estado } : est));
     try {
-      await axios.post(`http://localhost:8000/api/v1/attendance/eventos/${eventoActivo.id_evento}/manual`, 
-        { estudiante_id: estudianteId, estado: estado }, 
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      await api.post(`/attendance/eventos/${eventoActivo.id_evento}/manual`, { 
+        estudiante_id: estudianteId, 
+        estado: estado 
+      });
     } catch (error) {
       alert("No se pudo guardar la asistencia. Revisa tu conexión.");
       entrarAEvento(eventoActivo); 
@@ -145,10 +145,9 @@ export default function AsistenciaQR() {
     if (!bitacora.trim()) return alert("Escribe algo en la bitácora primero.");
     setIsSavingBitacora(true);
     try {
-      await axios.post(`http://localhost:8000/api/v1/attendance/eventos/${eventoActivo.id_evento}/bitacora`, 
-        { descripcion_actividad: bitacora }, 
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      await api.post(`/attendance/eventos/${eventoActivo.id_evento}/bitacora`, { 
+        descripcion_actividad: bitacora 
+      });
       alert("Bitácora guardada correctamente.");
     } catch (error) {
       alert("Error al guardar la bitácora.");
@@ -226,8 +225,8 @@ export default function AsistenciaQR() {
                         <div className="flex-1 flex items-center gap-2 mr-4">
                           <input type="text" value={editNombre} onChange={e => setEditNombre(e.target.value)} className="flex-1 px-3 py-1.5 border border-gray-300 rounded-lg text-sm outline-none focus:border-catepass-blue" />
                           <input type="date" value={editFecha} onChange={e => setEditFecha(e.target.value)} className="w-36 px-3 py-1.5 border border-gray-300 rounded-lg text-sm outline-none focus:border-catepass-blue" />
-                          <button onClick={() => handleUpdateEvento(ev.id_evento)} className="p-1.5 bg-green-500 text-white rounded-lg hover:bg-green-600"><Save className="w-4 h-4" /></button>
-                          <button onClick={() => setEditingEventoId(null)} className="p-1.5 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300"><X className="w-4 h-4" /></button>
+                          <button onClick={() => handleUpdateEvento(ev.id_evento)} className="p-1.5 bg-green-500 text-white rounded-lg hover:bg-green-600 cursor-pointer"><Save className="w-4 h-4" /></button>
+                          <button onClick={() => setEditingEventoId(null)} className="p-1.5 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 cursor-pointer"><X className="w-4 h-4" /></button>
                         </div>
                       ) : (
                         <div className="flex items-start gap-3">
@@ -245,9 +244,9 @@ export default function AsistenciaQR() {
                       
                       {!editingEventoId && (
                         <div className="flex items-center gap-2">
-                          <button onClick={() => startEditing(ev)} className="p-2 text-gray-400 hover:text-catepass-blue hover:bg-blue-50 rounded-lg"><Edit2 className="w-4 h-4" /></button>
-                          <button onClick={() => handleDeleteEvento(ev.id_evento)} className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg mr-2"><Trash2 className="w-4 h-4" /></button>
-                          <button onClick={() => entrarAEvento(ev)} className="px-4 py-2 bg-catepass-gold text-catepass-navy-dark font-bold rounded-lg hover:bg-catepass-gold-light transition-colors">
+                          <button onClick={() => startEditing(ev)} className="p-2 text-gray-400 hover:text-catepass-blue hover:bg-blue-50 rounded-lg cursor-pointer"><Edit2 className="w-4 h-4" /></button>
+                          <button onClick={() => handleDeleteEvento(ev.id_evento)} className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg mr-2 cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                          <button onClick={() => entrarAEvento(ev)} className="px-4 py-2 bg-catepass-gold text-catepass-navy-dark font-bold rounded-lg hover:bg-catepass-gold-light transition-colors cursor-pointer">
                             Entrar
                           </button>
                         </div>
@@ -268,7 +267,7 @@ export default function AsistenciaQR() {
     <div className="max-w-7xl mx-auto space-y-6">
       <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-sm flex flex-col gap-4">
         <div className="flex items-center gap-4">
-          <button onClick={() => setVistaActual('lista_eventos')} className="p-2 hover:bg-gray-100 rounded-full text-gray-600 transition-colors" title="Volver a eventos">
+          <button onClick={() => setVistaActual('lista_eventos')} className="p-2 hover:bg-gray-100 rounded-full text-gray-600 transition-colors cursor-pointer" title="Volver a eventos">
             <ArrowLeft className="w-6 h-6" />
           </button>
           <div>
@@ -335,13 +334,13 @@ export default function AsistenciaQR() {
                       </td>
                       <td className="px-6 py-3">
                         <div className="flex items-center justify-center gap-1.5">
-                          <button onClick={() => marcarAsistencia(est.id_estudiante, 'presente')} className={`p-2 rounded-lg transition-all border flex flex-col items-center justify-center min-w-[70px] ${est.estado_asistencia === 'presente' ? 'bg-green-500 text-white border-green-600 shadow-md scale-105' : 'bg-white text-gray-400 border-gray-200 hover:border-green-500 hover:text-green-500'}`}>
+                          <button onClick={() => marcarAsistencia(est.id_estudiante, 'presente')} className={`p-2 rounded-lg transition-all border flex flex-col items-center justify-center min-w-[70px] cursor-pointer ${est.estado_asistencia === 'presente' ? 'bg-green-500 text-white border-green-600 shadow-md scale-105' : 'bg-white text-gray-400 border-gray-200 hover:border-green-500 hover:text-green-500'}`}>
                             <CheckCircle className="w-5 h-5 mb-0.5" /> <span className="text-[10px] font-bold">PRESENTE</span>
                           </button>
-                          <button onClick={() => marcarAsistencia(est.id_estudiante, 'atraso')} className={`p-2 rounded-lg transition-all border flex flex-col items-center justify-center min-w-[70px] ${est.estado_asistencia === 'atraso' ? 'bg-amber-400 text-white border-amber-500 shadow-md scale-105' : 'bg-white text-gray-400 border-gray-200 hover:border-amber-400 hover:text-amber-500'}`}>
+                          <button onClick={() => marcarAsistencia(est.id_estudiante, 'atraso')} className={`p-2 rounded-lg transition-all border flex flex-col items-center justify-center min-w-[70px] cursor-pointer ${est.estado_asistencia === 'atraso' ? 'bg-amber-400 text-white border-amber-500 shadow-md scale-105' : 'bg-white text-gray-400 border-gray-200 hover:border-amber-400 hover:text-amber-500'}`}>
                             <Clock className="w-5 h-5 mb-0.5" /> <span className="text-[10px] font-bold">ATRASO</span>
                           </button>
-                          <button onClick={() => marcarAsistencia(est.id_estudiante, 'falta')} className={`p-2 rounded-lg transition-all border flex flex-col items-center justify-center min-w-[70px] ${est.estado_asistencia === 'falta' ? 'bg-red-500 text-white border-red-600 shadow-md scale-105' : 'bg-white text-gray-400 border-gray-200 hover:border-red-500 hover:text-red-500'}`}>
+                          <button onClick={() => marcarAsistencia(est.id_estudiante, 'falta')} className={`p-2 rounded-lg transition-all border flex flex-col items-center justify-center min-w-[70px] cursor-pointer ${est.estado_asistencia === 'falta' ? 'bg-red-500 text-white border-red-600 shadow-md scale-105' : 'bg-white text-gray-400 border-gray-200 hover:border-red-500 hover:text-red-500'}`}>
                             <XCircle className="w-5 h-5 mb-0.5" /> <span className="text-[10px] font-bold">FALTA</span>
                           </button>
                         </div>

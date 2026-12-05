@@ -9,6 +9,8 @@ import {
   Menu,
   X,
   CalendarClock,
+  UserCog,
+  Layers,
 } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import logo from '../assets/logo.png';
@@ -26,10 +28,12 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   const navigate = useNavigate();
 
   const navItems = [
-    { label: 'Resumen', path: '/', icon: LayoutDashboard, ready: true },
-    { label: 'Padrón y Paralelos', path: '/padron', icon: Users, ready: true },
-    { label: 'Asistencia y QR', path: '/asistencia', icon: QrCode, ready: true }, // <-- HABILITADO
-    { label: 'Reportes y Excel', path: '/reportes', icon: FileSpreadsheet, ready: false },
+  { label: 'Resumen', path: '/', icon: LayoutDashboard, ready: true },
+  { label: 'Padrón y Paralelos', path: '/padron', icon: Users, ready: true },
+  { label: 'Asistencia y QR', path: '/asistencia', icon: QrCode, ready: true },
+  { label: 'Gestión de Personal', path: '/gestores', icon: UserCog, ready: true },
+  { label: 'Reportes y Excel', path: '/reportes', icon: FileSpreadsheet, ready: false },
+  { label: 'Cursos y Niveles', path: '/niveles', icon: Layers, ready: true },
   ];
 
   return (

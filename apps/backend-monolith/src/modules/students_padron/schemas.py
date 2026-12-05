@@ -48,3 +48,15 @@ class EstudianteUpdate(BaseModel):
     fe_bautizo: Optional[Literal['faltante', 'entregado']] = None
     observaciones: Optional[str] = None
     estado_activo: Optional[bool] = None
+
+
+class NivelCreate(BaseModel):
+    nombre_nivel: str = Field(..., min_length=3, max_length=100, description="Ej. Primero de Comunión")
+    paralelo: str = Field(default="Único", min_length=1, max_length=20, description="Ej. A, B, o Único")
+    horario: str = Field(..., min_length=3, max_length=100, description="Ej. Sábados 14:00 - 16:00")
+
+class NivelUpdate(BaseModel):
+    nombre_nivel: Optional[str] = None
+    paralelo: Optional[str] = None
+    horario: Optional[str] = None
+    estado_activo: Optional[bool] = None

@@ -113,7 +113,29 @@ class StudentsPadronService:
         # Soft-delete: Solo desactivamos para no romper el historial de asistencia ni de eventos
         res = db.table("estudiantes").update({"estado_activo": False}).eq("id_estudiante", estudiante_id).execute()
         return {"mensaje": "Estudiante dado de baja correctamente"}
+    
+    @staticmethod
+    def update_nivel(nivel_id: str, payload: NivelUpdate):
+        admin_db = get_supabase_admin()
+        
+        # Extraemos los datos a actualizar, omitiendo los nulos
+        data = payload.model_dump(exclude_unset=True)
+        
+        if not data:
+            return {}
+            
+        res = admin_db.table("niveles").update(data).eq("id_nivel", nivel_id).execute()
+        
+        if not res or not res.data:
+            raise HTTPException(status_code=404, detail="Nivel no encontrado o no se pudo actualizar.")
+            
+        return res.data[0]
 
+    @staticmethod
+    def delete_nivel(nivel_id: str):
+        admin_db = get_supabase_admin()
+        res = admin_db.table("niveles").update({"estado_activo": False}).eq("id_nivel", nivel_id).execute()
+        return {"mensaje": "Nivel desactivado correctamente"}
 
 
     @staticmethod

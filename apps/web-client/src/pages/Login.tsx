@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import axios from 'axios';
+import api from '../services/axiosConfig';
 import { LogIn, KeyRound, User, Eye, EyeOff, AlertCircle } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import logo from '../assets/logo.png';
@@ -30,7 +30,8 @@ export default function Login() {
   const onSubmit = async (data: LoginForm) => {
     setErrorMsg('');
     try {
-      const res = await axios.post('http://localhost:8000/api/v1/iam/login', data);
+      // Usamos la instancia 'api'. El baseURL ya es 'http://localhost:8000/api/v1'
+      const res = await api.post('/iam/login', data);
       setAuth(res.data.access_token, res.data.user);
       window.location.href = '/';
     } catch (error: any) {
@@ -129,7 +130,7 @@ export default function Login() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-catepass-navy transition-colors"
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-catepass-navy transition-colors cursor-pointer"
                     aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
                   >
                     {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
@@ -143,7 +144,7 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full bg-gradient-to-r from-catepass-gold to-catepass-gold-dark hover:from-catepass-gold-dark hover:to-catepass-gold-dark text-catepass-navy-dark font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all shadow-lg shadow-catepass-gold/30 disabled:opacity-70 disabled:cursor-not-allowed"
+                className="w-full bg-gradient-to-r from-catepass-gold to-catepass-gold-dark hover:from-catepass-gold-dark hover:to-catepass-gold-dark text-catepass-navy-dark font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-all shadow-lg shadow-catepass-gold/30 disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isSubmitting ? (
                   'Autenticando...'
